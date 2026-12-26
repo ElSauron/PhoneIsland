@@ -1,0 +1,15 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+android {
+    namespace = "com.elsauron.phoneisland"
+    compileSdk = 35
+    defaultConfig {
+        applicationId = "com.elsauron.phoneisland"
+        minSdk = 26
+        targetSdk = 33
+        versionCode = 1
+        versionName = "0.1.0"
+    }
+}
