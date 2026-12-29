@@ -6,13 +6,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.format.Formatter
 import android.view.View
 import android.widget.*
-import androidx.core.content.ContextCompat
 import java.io.File
 
 class MainActivity : Activity() {
@@ -22,7 +20,6 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         render()
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) handle(intent)
-        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handle(intent) }
@@ -59,13 +56,17 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32) }
         fun button(t: String, action: () -> Unit) = root.addView(Button(this).apply { text = t; setOnClickListener { action() } })
         root.addView(TextView(this).apply { text = "PhoneIsland"; textSize = 28f })
-        button("Ada iznini ver") { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }
-        button("Bildirimleri adada göster (izin)") { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
-        button("Adayı başlat") {
-            if (Settings.canDrawOverlays(this)) ContextCompat.startForegroundService(this, Intent(this, IslandService::class.java))
-            else toast("Önce ada iznini ver")
+        button("1) Adayı aç (erişilebilirlik)") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        button("2) Bildirim erişimi (müzik, arama, sayaç)") { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+        root.addView(TextView(this).apply { text = "Ada konumu ince ayar" })
+        val arrows = LinearLayout(this)
+        listOf(Triple("◀", "dx", -4), Triple("▶", "dx", 4), Triple("▲", "dy", -4), Triple("▼", "dy", 4)).forEach { (name, key, step) ->
+            arrows.addView(Button(this).apply {
+                text = name
+                setOnClickListener { prefs().edit().putInt(key, prefs().getInt(key, 0) + step).apply(); IslandService.live?.render() }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        button("Adayı durdur") { prefs().edit().putBoolean("enabled", false).apply(); stopService(Intent(this, IslandService::class.java)) }
+        root.addView(arrows)
         button("Dosya ekle") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 2)
         }
