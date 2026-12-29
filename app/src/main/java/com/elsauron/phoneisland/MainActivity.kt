@@ -1,95 +1,109 @@
 package com.elsauron.phoneisland
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.Gravity
+import android.text.format.Formatter
 import android.view.View
 import android.widget.*
+import androidx.core.content.ContextCompat
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 class MainActivity : Activity() {
-    private lateinit var status: TextView
     private lateinit var list: LinearLayout
-    private val folder by lazy { File(filesDir, "island_files").apply { mkdirs() } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleIncoming(intent)
         render()
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) handle(intent)
+        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleIncoming(intent)
-        render()
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handle(intent) }
+    override fun onResume() { super.onResume(); refresh() }
+
+    @Suppress("DEPRECATION")
+    private fun handle(i: Intent) {
+        val uris: List<Uri> = when (i.action) {
+            Intent.ACTION_SEND -> listOfNotNull(i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+            Intent.ACTION_SEND_MULTIPLE -> i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+            else -> return
+        }
+        if (uris.isNotEmpty()) import(uris)
+        else i.getCharSequenceExtra(Intent.EXTRA_TEXT)?.let { Shelf.saveText(this, it); refresh() }
     }
 
-    private fun handleIncoming(intent: Intent?) {
-        if (intent == null) return
-        val uris = ArrayList<Uri>()
-        if (intent.action == Intent.ACTION_SEND) {
-            (intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))?.let { uris.add(it) }
-            if (uris.isEmpty()) intent.data?.let { uris.add(it) }
-        } else if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
-            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
-        }
-        uris.forEach { uri ->
-            try {
-                val name = queryName(uri) ?: "dosya_${System.currentTimeMillis()}"
-                val safe = name.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80)
-                val target = File(folder, "${System.currentTimeMillis()}_${safe}")
-                contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
-            } catch (_: Exception) { }
-        }
+    private fun import(uris: List<Uri>) {
+        toast("Kaydediliyor…")
+        Thread {
+            val ok = uris.count { Shelf.import(applicationContext, it) }
+            runOnUiThread { toast("$ok/${uris.size} dosya kaydedildi"); refresh() }
+        }.start()
     }
 
-    private fun queryName(uri: Uri): String? = try {
-        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        }
-    } catch (_: Exception) { null }
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (resultCode != RESULT_OK || data == null) return
+        val clip = data.clipData
+        val uris = if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri } else listOfNotNull(data.data)
+        import(uris)
+    }
 
     private fun render() {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 28, 24, 24); setBackgroundColor(0xFF101014.toInt()) }
-        root.addView(TextView(this).apply { text = "PhoneIsland"; textSize = 28f; setTextColor(-1) })
-        root.addView(TextView(this).apply { text = "Android için genişletilebilir ada ve dosya rafı"; textSize = 14f; setTextColor(0xFFB9B9C4.toInt()); setPadding(0,8,0,20) })
-        status = TextView(this).apply { setTextColor(-1); textSize = 14f }
-        root.addView(status)
-        val permission = Button(this).apply { text = "Ada iznini ver"; setOnClickListener { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) } }
-        root.addView(permission)
-        root.addView(Button(this).apply { text = "Dynamic Island'ı başlat"; setOnClickListener { if (Settings.canDrawOverlays(this@MainActivity)) { startService(Intent(this@MainActivity, IslandService::class.java)); status.text = "Ada çalışıyor" } else status.text = "Önce ada iznini vermelisin." } })
-        root.addView(Button(this).apply { text = "Ada'yı durdur"; setOnClickListener { stopService(Intent(this@MainActivity, IslandService::class.java)); status.text = "Ada durduruldu" } })
-        root.addView(TextView(this).apply { text = "DOSYA RAFI"; textSize = 16f; setTextColor(0xFFB7A4FF.toInt()); setPadding(0,24,0,8) })
-        root.addView(TextView(this).apply { text = "Başka uygulamada Paylaş > PhoneIsland seçerek dosya ekleyebilirsin."; setTextColor(0xFFB9B9C4.toInt()); textSize = 13f })
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32) }
+        fun button(t: String, action: () -> Unit) = root.addView(Button(this).apply { text = t; setOnClickListener { action() } })
+        root.addView(TextView(this).apply { text = "PhoneIsland"; textSize = 28f })
+        button("Ada iznini ver") { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }
+        button("Bildirimleri adada göster (izin)") { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+        button("Adayı başlat") {
+            if (Settings.canDrawOverlays(this)) ContextCompat.startForegroundService(this, Intent(this, IslandService::class.java))
+            else toast("Önce ada iznini ver")
+        }
+        button("Adayı durdur") { prefs().edit().putBoolean("enabled", false).apply(); stopService(Intent(this, IslandService::class.java)) }
+        button("Dosya ekle") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 2)
+        }
+        button("Panodaki metni kaydet") {
+            val text = (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.getItemAt(0)?.coerceToText(this)
+            if (text.isNullOrEmpty()) toast("Pano boş") else { Shelf.saveText(this, text); refresh() }
+        }
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this).apply { addView(list) }
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
-        refreshFiles()
     }
 
-    private fun refreshFiles() {
+    private fun refresh() {
         list.removeAllViews()
-        val files = folder.listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList()
-        status.text = "Dosya rafında ${files.size} öğe var"
-        files.forEach { file ->
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0,10,0,10) }
-            row.addView(TextView(this).apply { text = file.name.substringAfter('_', file.name); setTextColor(-1); textSize = 14f }, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(Button(this).apply { text = "Paylaş"; setOnClickListener { shareFile(file) } })
-            row.addView(Button(this).apply { text = "Sil"; setOnClickListener { file.delete(); refreshFiles() } })
+        val files = Shelf.files(this)
+        list.addView(TextView(this).apply { text = "DOSYA RAFI (${files.size}) — dokun: aç, basılı tut: sürükle"; setPadding(0, 24, 0, 16) })
+        files.forEach { f ->
+            list.addView(TextView(this).apply {
+                text = "${Shelf.title(f)}\n${Formatter.formatShortFileSize(context, f.length())}"; textSize = 15f; setPadding(0, 20, 0, 4)
+                setOnClickListener { Shelf.open(context, f) }
+                setOnLongClickListener { drag(it, f); true }
+            })
+            val row = LinearLayout(this)
+            row.addView(Button(this).apply { text = "Paylaş"; setOnClickListener { Shelf.share(context, f) } })
+            row.addView(Button(this).apply { text = "Sil"; setOnClickListener { confirmDelete(f) } })
             list.addView(row)
         }
     }
 
-    private fun shareFile(file: File) {
-        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", file)
-        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "*/*"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }, "Dosyayı gönder"))
+    private fun drag(v: View, f: File) {
+        val data = ClipData.newUri(contentResolver, Shelf.title(f), Shelf.uri(this, f))
+        v.startDragAndDrop(data, View.DragShadowBuilder(v), null, View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ)
     }
+
+    private fun confirmDelete(f: File) {
+        AlertDialog.Builder(this).setMessage("${Shelf.title(f)} silinsin mi?")
+            .setPositiveButton("Sil") { _, _ -> f.delete(); refresh() }.setNegativeButton("Vazgeç", null).show()
+    }
+
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
 }
